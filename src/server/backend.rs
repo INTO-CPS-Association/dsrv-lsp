@@ -15,6 +15,7 @@ use std::sync::Arc;
 
 use crate::lang::analyser::Analysis;
 use crate::lang::analyser::SymbolRole;
+use crate::lang::analyser::SymbolSpan;
 use crate::lang::syntax::completions_list::*;
 use crate::lang::syntax::lexer::*;
 use crate::utils::byte_to_pos;
@@ -188,8 +189,13 @@ impl Backend {
         // checked before expression nodes so those editor behaviors remain
         // available without inventing another expression representation.
         if let Some(symbol) = analysis.symbol_at_offset(pos_offset) {
-            let variable = VarName::new(&symbol.name);
-            return create_variable_hover(&analysis, &variable, symbol.span, &rope);
+            return match symbol.role {
+                SymbolRole::TypeAlias => create_type_alias_hover(symbol, &rope),
+                SymbolRole::Declaration | SymbolRole::Equation => {
+                    let variable = VarName::new(&symbol.name);
+                    return create_variable_hover(&analysis, &variable, symbol.span, &rope);
+                }
+            };
         }
 
         let node = analysis.node_at_offset(pos_offset)?;
@@ -548,17 +554,13 @@ fn create_variable_hover(
     Some(create_hover_variable(&info, &span, rope))
 }
 
-fn build_variable_hover_string(
-    stream_kind: &str,
-    variable_name: String,
-    type_str: String,
-    text: &str,
-    notes: Vec<&str>,
-) -> String {
-    let mut result = format!(
-        "```dsrv\n{} {}{}\n```\n---\n{}",
-        stream_kind, variable_name, type_str, text
-    );
+fn wrap_hover(signature: &str, body: Option<&str>, notes: Vec<&str>) -> String {
+    let mut result = format!("```dsrv\n{signature}\n```");
+
+    if let Some(body) = body {
+        result.push_str("\n---\n");
+        result.push_str(body);
+    }
 
     for note in notes {
         result.push_str("\n\n");
@@ -566,6 +568,20 @@ fn build_variable_hover_string(
     }
 
     result
+}
+
+fn build_variable_hover_string(
+    stream_kind: &str,
+    variable_name: String,
+    type_str: String,
+    text: &str,
+    notes: Vec<&str>,
+) -> String {
+    wrap_hover(
+        &format!("{stream_kind} {variable_name}{type_str}"),
+        Some(text),
+        notes,
+    )
 }
 
 fn create_hover_variable(s: &str, span: &Span, rope: &Rope) -> Hover {
@@ -577,6 +593,16 @@ fn create_hover_variable(s: &str, span: &Span, rope: &Rope) -> Hover {
             byte_to_pos(&rope, span.end as usize).unwrap_or_default(),
         )),
     }
+}
+
+fn create_type_alias_hover(symbol: &SymbolSpan, rope: &Rope) -> Option<Hover> {
+    let signature = rope
+        .get_byte_slice(symbol.span.start as usize..symbol.span.end as usize)?
+        .to_string();
+
+    let info = wrap_hover(&signature, symbol.doc.as_deref(), Vec::new());
+
+    Some(create_hover_variable(&info, &symbol.span, rope))
 }
 
 fn create_degraded_variable_hover(
@@ -1903,5 +1929,27 @@ mod test {
     async fn hover_is_absent_for_an_undocumented_stream_that_does_not_parse() {
         let text = "in reading: Int\nout total: Int\ntotal = default(total[1], 0) +";
         assert!(hover_text_at(text, "total: Int").await.is_none());
+    }
+
+    #[apply(async_test)]
+    async fn hover_on_a_type_alias_shows_the_declaration() {
+        let text = "use experimental::high_level_dsrv\n\
+                          in x: Int\n\
+                          /// A list of lists.\n\
+                          type NestedList<X> = List<List<X>>\n\
+                          out nested: NestedList<Int>\n\
+                          nested = List(List(x, x + 1))";
+
+        let hover = hover_text_at(text, "NestedList<X>")
+            .await
+            .expect("hover on the alias");
+
+        assert!(
+            hover.contains("type NestedList<X> = List<List<X>>"),
+            "{hover}"
+        );
+        assert!(hover.contains("A list of lists."), "{hover}");
+
+        assert!(!hover.contains("stream"), "{hover}");
     }
 }
