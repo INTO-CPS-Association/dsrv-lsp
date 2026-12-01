@@ -1558,31 +1558,6 @@ mod test {
     }
 
     #[apply(async_test)]
-    async fn a_type_alias_neither_panics_nor_becomes_a_symbol() {
-        let text = fixtures::input_type_alias_and_complex_types();
-        let analysis = Analysis::analyze_sync(text);
-
-        assert!(analysis.spec.is_some());
-        assert!(
-            analysis.typed.is_some(),
-            "unexpected diagnostics: {:?}",
-            analysis.diags
-        );
-        assert!(
-            !analysis
-                .symbol_spans
-                .iter()
-                .any(|symbol| symbol.name == "NestedList"),
-            "a type alias names a type, not a stream, so it is not a symbol here"
-        );
-
-        let nested = hover_text_at(text, "nested_map")
-            .await
-            .expect("hover on nested_map");
-        assert!(nested.contains("Map<List<Bool>>"), "{nested}");
-    }
-
-    #[apply(async_test)]
     async fn the_outline_has_one_entry_per_stream_in_source_order() {
         let symbols = outline_of(fixtures::input_typed_valid_simple()).await;
 

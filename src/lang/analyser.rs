@@ -156,24 +156,29 @@ impl Analysis {
             // declarations() includes type aliases, which name a type rather than a
             // stream and so have no entry here.
             .filter_map(|entry| {
-                let name = entry.stream()?.name();
+                let symbol_name = match entry {
+                    Declaration::TypeAlias { name, .. } => name.as_str().to_owned(),
+                    _ => entry.stream()?.name(),
+                };
                 let lexer = lexer_symbol_spans.iter().find(|symbol| {
-                    symbol.name == name
+                    symbol.name == symbol_name
                         && entry.span().contains_offset(symbol.span.start)
                         && entry.span().contains_offset(symbol.span.end)
                 });
-                let (span, role) = if matches!(entry, Declaration::Equation { .. }) {
-                    (
+                let (span, role) = match entry {
+                    Declaration::Equation { .. } => (
                         lexer.map_or_else(|| entry.span(), |symbol| symbol.span),
                         SymbolRole::Equation,
-                    )
-                } else {
-                    (entry.span(), SymbolRole::Declaration)
+                    ),
+                    Declaration::TypeAlias { .. } => (entry.span(), SymbolRole::TypeAlias),
+                    Declaration::Input { .. }
+                    | Declaration::Output { .. }
+                    | Declaration::Aux { .. } => (entry.span(), SymbolRole::Declaration),
                 };
                 let name_span = lexer.map_or_else(|| entry.span(), |symbol| symbol.name_span);
                 let doc = lexer.and_then(|symbol| symbol.doc.clone());
                 Some(SymbolSpan {
-                    name,
+                    name: symbol_name,
                     span,
                     name_span,
                     role,
@@ -876,5 +881,27 @@ allPositive = List.fold(\acc: Bool, x: Int -> acc && (x > 0), true, samples)
         assert_eq!(symbols.len(), 1, "{symbols:?}");
         assert_eq!(symbols[0].name, "NestedList");
         assert_eq!(symbols[0].role, SymbolRole::TypeAlias);
+    }
+
+    #[test]
+    fn a_type_alias_becomes_a_symbol_with_its_own_role() {
+        let text = fixtures::input_type_alias_and_complex_types();
+        let analysis = Analysis::analyze_sync(text);
+
+        assert!(analysis.spec.is_some());
+
+        assert!(
+            analysis.typed.is_some(),
+            "unexpected diagnostics: {:?}",
+            analysis.diags
+        );
+
+        let alias = analysis
+            .symbol_spans
+            .iter()
+            .find(|symbol| symbol.name == "NestedList")
+            .expect("a type alias is a symbol");
+
+        assert_eq!(alias.role, SymbolRole::TypeAlias);
     }
 }
