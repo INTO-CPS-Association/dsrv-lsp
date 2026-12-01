@@ -305,6 +305,10 @@ impl Backend {
 
         let (name, role) = analysis.reference_at_offset(pos_offset)?;
 
+        if role == Some(SymbolRole::TypeAlias) {
+            return None;
+        }
+
         let target_role = match role {
             Some(SymbolRole::Equation) => SymbolRole::Declaration,
             _ => SymbolRole::Equation,
@@ -312,6 +316,9 @@ impl Backend {
 
         let span = analysis
             .symbol_named(&name, Some(target_role))
+            // A stream with no equation, so there is nothing more specific to
+            // land on. Safe because type names begin uppercase and stream
+            // names lowercase, so this can never reach across the two.
             .or_else(|| analysis.symbol_named(&name, None))
             .map(|symbol| symbol.name_span)?;
 

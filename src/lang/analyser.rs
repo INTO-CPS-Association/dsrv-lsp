@@ -48,6 +48,7 @@ pub struct SymbolSpan {
 pub enum SymbolRole {
     Declaration,
     Equation,
+    TypeAlias,
 }
 
 #[derive(Clone, Debug)]
@@ -188,11 +189,13 @@ impl Analysis {
         let mut symbols = Vec::new();
 
         for (index, token) in tokens.iter().enumerate() {
-            let is_declaration = matches!(
-                token.token,
-                Token::In | Token::Out | Token::Aux | Token::Var
-            );
-            if is_declaration {
+            let keyword_role = match token.token {
+                Token::In | Token::Out | Token::Aux | Token::Var => Some(SymbolRole::Declaration),
+                Token::Type => Some(SymbolRole::TypeAlias),
+                _ => None,
+            };
+
+            if let Some(role) = keyword_role {
                 if let Some(name) = tokens
                     .get(index + 1)
                     .filter(|next| next.token == Token::Identifier)
@@ -207,7 +210,7 @@ impl Analysis {
                             start: name.span.start as u32,
                             end: name.span.end as u32,
                         },
-                        role: SymbolRole::Declaration,
+                        role,
                         doc: docs.for_item_at(source, token.span.start),
                     });
                 }
@@ -215,6 +218,10 @@ impl Analysis {
                 && tokens
                     .get(index + 1)
                     .is_some_and(|next| next.token == Token::Eq)
+                && index
+                    .checked_sub(1)
+                    .and_then(|previous| tokens.get(previous))
+                    .is_none_or(|previous| previous.token != Token::Type)
             {
                 let span = Span {
                     start: token.span.start as u32,
@@ -851,5 +858,23 @@ allPositive = List.fold(\acc: Bool, x: Int -> acc && (x > 0), true, samples)
             "{:?}",
             analysis.diags
         );
+    }
+
+    #[test]
+    fn a_simple_type_alias_is_one_symbol_and_not_an_equation() {
+        let symbols = Analysis::symbol_spans("type Foo = Int");
+
+        assert_eq!(symbols.len(), 1, "{symbols:?}");
+        assert_eq!(symbols[0].name, "Foo");
+        assert_eq!(symbols[0].role, SymbolRole::TypeAlias);
+    }
+
+    #[test]
+    fn a_generic_type_alias_is_one_symbol() {
+        let symbols = Analysis::symbol_spans("type NestedList<X> = List<List<X>>");
+
+        assert_eq!(symbols.len(), 1, "{symbols:?}");
+        assert_eq!(symbols[0].name, "NestedList");
+        assert_eq!(symbols[0].role, SymbolRole::TypeAlias);
     }
 }

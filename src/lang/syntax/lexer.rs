@@ -571,7 +571,11 @@ mod test {
         let input = "type NestedList<X> = List<List<X>>";
         let tokens = fixtures::tokenize_input(input);
 
-        assert!(tokens.len() == 13, "Expected 13 tokens, got {}", tokens.len());
+        assert!(
+            tokens.len() == 13,
+            "Expected 13 tokens, got {}",
+            tokens.len()
+        );
 
         assert!(matches!(tokens[0].token, Token::Type));
         assert!(matches!(tokens[1].token, Token::Identifier));
