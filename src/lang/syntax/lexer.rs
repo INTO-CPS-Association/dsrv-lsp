@@ -46,12 +46,12 @@ pub enum Token {
     Aux,
     #[token("var")]
     Var,
+    #[token("type")]
+    Type,
     #[token("Tuple")]
     Tuple,
     #[token("Struct")]
     Struct,
-    #[token("Any")]
-    Any,
 
     // Primitives
     #[token("dynamic")]
@@ -137,8 +137,8 @@ pub enum Token {
     #[token("%")]
     Percent,
     #[token("!")]
-    // Punctuation
     Bang,
+    // Punctuation
     #[token("(")]
     LParen,
     #[token(")")]
@@ -261,7 +261,7 @@ pub fn filter_suggestions(cursor_offset: usize, tokens: &[TokenData]) -> Vec<&'s
         }
     };
     match last_token.token {
-        Token::In | Token::Out | Token::Aux | Token::Var => {
+        Token::In | Token::Out | Token::Aux | Token::Var | Token::Type => {
             vec!["_"]
         }
 
@@ -391,14 +391,14 @@ mod test {
 
     #[test]
     fn test_tokenize_upstream_syntax() {
-        let tokens = tokenize(r#"(* comment *) var x: Any out y y = Tuple(1, 2)"#);
+        let tokens = tokenize(r#"(* comment *) var x: Int out y y = Tuple(1, 2)"#);
         assert!(
             tokens
                 .iter()
                 .all(|token| token.token != Token::BlockComment)
         );
         assert!(tokens.iter().any(|token| token.token == Token::Var));
-        assert!(tokens.iter().any(|token| token.token == Token::Any));
+        assert!(tokens.iter().any(|token| token.token == Token::Int));
         assert!(tokens.iter().any(|token| token.token == Token::Tuple));
     }
 
@@ -564,5 +564,17 @@ mod test {
         );
 
         assert!(tokens[2].span.start == input.find("(*").unwrap(),);
+    }
+
+    #[test]
+    fn test_type() {
+        let input = "type NestedList<X> = List<List<X>>";
+        let tokens = fixtures::tokenize_input(input);
+
+        assert!(tokens.len() == 13, "Expected 13 tokens, got {}", tokens.len());
+
+        assert!(matches!(tokens[0].token, Token::Type));
+        assert!(matches!(tokens[1].token, Token::Identifier));
+        assert!(matches!(tokens[2].token, Token::Lt));
     }
 }
