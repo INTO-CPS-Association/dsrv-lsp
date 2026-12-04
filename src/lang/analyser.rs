@@ -49,6 +49,7 @@ pub enum SymbolRole {
     Declaration,
     Equation,
     TypeAlias,
+    Function,
 }
 
 #[derive(Clone, Debug)]
@@ -151,7 +152,8 @@ impl Analysis {
         spec: &DsrvSpecification,
         lexer_symbol_spans: &[SymbolSpan],
     ) -> Vec<SymbolSpan> {
-        spec.declarations()
+        let mut symbol_spans: Vec<SymbolSpan> = spec
+            .declarations()
             .iter()
             // declarations() includes type aliases, which name a type rather than a
             // stream and so have no entry here.
@@ -185,7 +187,18 @@ impl Analysis {
                     doc,
                 })
             })
-            .collect()
+            .collect();
+
+        symbol_spans.extend(
+            lexer_symbol_spans
+                .iter()
+                .filter(|symbol| symbol.role == SymbolRole::Function)
+                .cloned(),
+        );
+
+        symbol_spans.sort_by_key(|symbol| (symbol.span.start, Reverse(symbol.span.end)));
+
+        symbol_spans
     }
 
     fn symbol_spans(source: &str) -> Vec<SymbolSpan> {
@@ -197,6 +210,7 @@ impl Analysis {
             let keyword_role = match token.token {
                 Token::In | Token::Out | Token::Aux | Token::Var => Some(SymbolRole::Declaration),
                 Token::Type => Some(SymbolRole::TypeAlias),
+                Token::Def => Some(SymbolRole::Function),
                 _ => None,
             };
 
@@ -205,11 +219,21 @@ impl Analysis {
                     .get(index + 1)
                     .filter(|next| next.token == Token::Identifier)
                 {
+                    let end = match role {
+                        SymbolRole::Function => tokens[index + 1..]
+                            .iter()
+                            .position(|next| next.token == Token::Eq)
+                            .map(|offset| tokens[index + offset].span.end)
+                            .unwrap_or(name.span.end),
+                        SymbolRole::Declaration | SymbolRole::Equation | SymbolRole::TypeAlias => {
+                            name.span.end
+                        }
+                    };
                     symbols.push(SymbolSpan {
                         name: name.content.clone(),
                         span: Span {
                             start: token.span.start as u32,
-                            end: name.span.end as u32,
+                            end: end as u32,
                         },
                         name_span: Span {
                             start: name.span.start as u32,
@@ -226,7 +250,9 @@ impl Analysis {
                 && index
                     .checked_sub(1)
                     .and_then(|previous| tokens.get(previous))
-                    .is_none_or(|previous| previous.token != Token::Type)
+                    .is_none_or(|previous| {
+                        previous.token != Token::Type && previous.token != Token::Arrow
+                    })
             {
                 let span = Span {
                     start: token.span.start as u32,
@@ -903,5 +929,57 @@ allPositive = List.fold(\acc: Bool, x: Int -> acc && (x > 0), true, samples)
             .expect("a type alias is a symbol");
 
         assert_eq!(alias.role, SymbolRole::TypeAlias);
+    }
+
+    #[test]
+    fn a_def_is_one_symbol() {
+        let symbols = Analysis::symbol_spans("def f(x: Int) -> Int = x + 1");
+
+        assert_eq!(symbols.len(), 1, "{symbols:?}");
+        assert_eq!(symbols[0].name, "f");
+        assert_eq!(symbols[0].role, SymbolRole::Function);
+    }
+
+    #[test]
+    fn a_def_symbol_covers_its_signature_but_not_its_body() {
+        let text = "def f(x: Int) -> Int = x + 1";
+        let symbols = Analysis::symbol_spans(text);
+
+        let span = symbols[0].span;
+        assert_eq!(
+            &text[span.start as usize..span.end as usize],
+            "def f(x: Int) -> Int"
+        );
+
+        let name_span = symbols[0].name_span;
+        assert_eq!(&text[name_span.start as usize..name_span.end as usize], "f");
+    }
+
+    #[test]
+    fn a_generic_def_is_one_symbol_and_its_return_type_is_not_an_equation() {
+        // Without the `->` guard, `T = x` reads as an equation for `T`.
+        let symbols = Analysis::symbol_spans("def id<T>(x: T) -> T = x");
+
+        assert_eq!(symbols.len(), 1, "{symbols:?}");
+        assert_eq!(symbols[0].name, "id");
+        assert_eq!(symbols[0].role, SymbolRole::Function);
+    }
+
+    #[test]
+    fn a_def_stays_a_symbol_when_the_spec_parses() {
+        // `declarations()` has no defs, so they must be carried across from
+        // the lexer pass or they vanish as soon as the file is valid.
+        let analysis = Analysis::analyze_sync(fixtures::input_documented_def());
+
+        assert!(analysis.spec.is_some(), "{:?}", analysis.diags);
+
+        let def = analysis
+            .symbol_spans
+            .iter()
+            .find(|symbol| symbol.name == "double")
+            .expect("a def is a symbol");
+
+        assert_eq!(def.role, SymbolRole::Function);
+        assert_eq!(def.doc.as_deref(), Some("Doubles its input."));
     }
 }

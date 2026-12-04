@@ -190,7 +190,7 @@ impl Backend {
         // available without inventing another expression representation.
         if let Some(symbol) = analysis.symbol_at_offset(pos_offset) {
             return match symbol.role {
-                SymbolRole::TypeAlias => create_type_alias_hover(symbol, &rope),
+                SymbolRole::TypeAlias | SymbolRole::Function => create_source_hover(symbol, &rope),
                 SymbolRole::Declaration | SymbolRole::Equation => {
                     let variable = VarName::new(&symbol.name);
                     return create_variable_hover(&analysis, &variable, symbol.span, &rope);
@@ -311,7 +311,7 @@ impl Backend {
 
         let (name, role) = analysis.reference_at_offset(pos_offset)?;
 
-        if role == Some(SymbolRole::TypeAlias) {
+        if role == Some(SymbolRole::TypeAlias) || role == Some(SymbolRole::Function) {
             return None;
         }
 
@@ -325,7 +325,9 @@ impl Backend {
             // A stream with no equation, so there is nothing more specific to
             // land on. Safe because type names begin uppercase and stream
             // names lowercase, so this can never reach across the two.
-            .or_else(|| analysis.symbol_named(&name, None))
+            // def names are lowercase like stream names, so they can clash.
+            // That's why the fallback names its role.
+            .or_else(|| analysis.symbol_named(&name, role.or(Some(SymbolRole::Declaration))))
             .map(|symbol| symbol.name_span)?;
 
         let location = Location::new(uri_key, span_to_range(&rope, span));
@@ -595,7 +597,7 @@ fn create_hover_variable(s: &str, span: &Span, rope: &Rope) -> Hover {
     }
 }
 
-fn create_type_alias_hover(symbol: &SymbolSpan, rope: &Rope) -> Option<Hover> {
+fn create_source_hover(symbol: &SymbolSpan, rope: &Rope) -> Option<Hover> {
     let signature = rope
         .get_byte_slice(symbol.span.start as usize..symbol.span.end as usize)?
         .to_string();
@@ -1951,5 +1953,27 @@ mod test {
         assert!(hover.contains("A list of lists."), "{hover}");
 
         assert!(!hover.contains("stream"), "{hover}");
+    }
+
+    #[apply(async_test)]
+    async fn hover_on_a_def_shows_its_signature_and_description() {
+        let hover = hover_text_at(fixtures::input_documented_def(), "double(x")
+            .await
+            .expect("hover on the def");
+
+        assert!(hover.contains("def double(x: Int) -> Int"), "{hover}");
+        assert!(hover.contains("Doubles its input."), "{hover}");
+
+        assert!(!hover.contains("x * 2"), "{hover}");
+        assert!(!hover.contains("stream"), "{hover}");
+    }
+
+    #[apply(async_test)]
+    async fn a_def_name_has_no_definition_to_jump_to() {
+        assert!(
+            definition_at(fixtures::input_documented_def(), "double(x")
+                .await
+                .is_none()
+        );
     }
 }

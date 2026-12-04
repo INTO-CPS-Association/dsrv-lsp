@@ -48,6 +48,8 @@ pub enum Token {
     Var,
     #[token("type")]
     Type,
+    #[token("def")]
+    Def,
     #[token("Tuple")]
     Tuple,
     #[token("Struct")]
@@ -261,7 +263,7 @@ pub fn filter_suggestions(cursor_offset: usize, tokens: &[TokenData]) -> Vec<&'s
         }
     };
     match last_token.token {
-        Token::In | Token::Out | Token::Aux | Token::Var | Token::Type => {
+        Token::In | Token::Out | Token::Aux | Token::Var | Token::Type | Token::Def => {
             vec!["_"]
         }
 
@@ -580,5 +582,24 @@ mod test {
         assert!(matches!(tokens[0].token, Token::Type));
         assert!(matches!(tokens[1].token, Token::Identifier));
         assert!(matches!(tokens[2].token, Token::Lt));
+    }
+
+    #[test]
+    fn test_def() {
+        let input = "def f(x: Int) -> Int = x";
+        let tokens = fixtures::tokenize_input(input);
+
+        assert!(matches!(tokens[0].token, Token::Def));
+        assert!(matches!(tokens[1].token, Token::Identifier));
+        assert!(matches!(tokens[2].token, Token::LParen));
+    }
+
+    #[test]
+    fn words_starting_with_def_are_not_the_def_keyword() {
+        let tokens = fixtures::tokenize_input("defer default define");
+
+        assert!(matches!(tokens[0].token, Token::Defer));
+        assert!(matches!(tokens[1].token, Token::Default));
+        assert!(matches!(tokens[2].token, Token::Identifier));
     }
 }

@@ -211,3 +211,14 @@ out doubled: List<Int> // output
 doubled = List.map(\x: Int -> x * 2, samples)
 "#
 }
+
+#[allow(dead_code)]
+pub fn input_documented_def() -> &'static str {
+    r#"use experimental::{functions}
+/// Doubles its input.
+def double(x: Int) -> Int = x * 2
+in a: Int
+out b: Int
+b = double(a)
+"#
+}
