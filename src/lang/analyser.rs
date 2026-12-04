@@ -50,6 +50,7 @@ pub enum SymbolRole {
     Equation,
     TypeAlias,
     Function,
+    Constant,
 }
 
 #[derive(Clone, Debug)]
@@ -192,7 +193,9 @@ impl Analysis {
         symbol_spans.extend(
             lexer_symbol_spans
                 .iter()
-                .filter(|symbol| symbol.role == SymbolRole::Function)
+                .filter(|symbol| {
+                    symbol.role == SymbolRole::Function || symbol.role == SymbolRole::Constant
+                })
                 .cloned(),
         );
 
@@ -211,6 +214,7 @@ impl Analysis {
                 Token::In | Token::Out | Token::Aux | Token::Var => Some(SymbolRole::Declaration),
                 Token::Type => Some(SymbolRole::TypeAlias),
                 Token::Def => Some(SymbolRole::Function),
+                Token::Const => Some(SymbolRole::Constant),
                 _ => None,
             };
 
@@ -225,6 +229,16 @@ impl Analysis {
                             .position(|next| next.token == Token::Eq)
                             .map(|offset| tokens[index + offset].span.end)
                             .unwrap_or(name.span.end),
+                        SymbolRole::Constant => tokens[index + 1..]
+                            .iter()
+                            .find(|next| next.token == Token::Eq)
+                            .map(|eq| {
+                                let rest = &source[eq.span.end..];
+                                let line = &rest[..rest.find('\n').unwrap_or(rest.len())];
+                                eq.span.end + line.trim_end().len()
+                            })
+                            .unwrap_or(name.span.end),
+
                         SymbolRole::Declaration | SymbolRole::Equation | SymbolRole::TypeAlias => {
                             name.span.end
                         }
@@ -251,7 +265,9 @@ impl Analysis {
                     .checked_sub(1)
                     .and_then(|previous| tokens.get(previous))
                     .is_none_or(|previous| {
-                        previous.token != Token::Type && previous.token != Token::Arrow
+                        previous.token != Token::Type
+                            && previous.token != Token::Arrow
+                            && previous.token != Token::Colon
                     })
             {
                 let span = Span {
@@ -981,5 +997,48 @@ allPositive = List.fold(\acc: Bool, x: Int -> acc && (x > 0), true, samples)
 
         assert_eq!(def.role, SymbolRole::Function);
         assert_eq!(def.doc.as_deref(), Some("Doubles its input."));
+    }
+
+    #[test]
+    fn a_const_symbol_covers_its_value_up_to_the_end_of_the_line() {
+        let text = "const limit: Int = 3   \nin x: Int";
+        let symbols = Analysis::symbol_spans(text);
+
+        let constant = symbols
+            .iter()
+            .find(|symbol| symbol.name == "limit")
+            .expect("a const is a symbol");
+
+        assert_eq!(constant.role, SymbolRole::Constant);
+        assert_eq!(
+            &text[constant.span.start as usize..constant.span.end as usize],
+            "const limit: Int = 3"
+        );
+    }
+
+    #[test]
+    fn a_const_stays_a_symbol_when_the_spec_parses() {
+        let analysis = Analysis::analyze_sync(fixtures::input_documented_const());
+
+        assert!(analysis.spec.is_some(), "{:?}", analysis.diags);
+
+        let constant = analysis
+            .symbol_spans
+            .iter()
+            .find(|symbol| symbol.name == "limit")
+            .expect("a const is a symbol");
+
+        assert_eq!(constant.role, SymbolRole::Constant);
+    }
+
+    #[test]
+    fn a_type_after_a_colon_is_not_an_equation() {
+        // Without the `:` guard, `Foo = 1` reads as an equation for `Foo`.
+        let symbols = Analysis::symbol_spans("out x: Foo = 1\nconst y: Foo = 2");
+
+        assert!(
+            symbols.iter().all(|symbol| symbol.name != "Foo"),
+            "{symbols:?}"
+        );
     }
 }

@@ -222,3 +222,14 @@ out b: Int
 b = double(a)
 "#
 }
+
+#[allow(dead_code)]
+pub fn input_documented_const() -> &'static str {
+    r#"use experimental::{constants}
+/// The most retries before giving up.
+const limit: Int = 3
+in tries: Int
+out exhausted: Bool
+exhausted = tries > limit
+"#
+}

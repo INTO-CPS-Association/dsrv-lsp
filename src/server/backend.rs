@@ -190,7 +190,9 @@ impl Backend {
         // available without inventing another expression representation.
         if let Some(symbol) = analysis.symbol_at_offset(pos_offset) {
             return match symbol.role {
-                SymbolRole::TypeAlias | SymbolRole::Function => create_source_hover(symbol, &rope),
+                SymbolRole::TypeAlias | SymbolRole::Function | SymbolRole::Constant => {
+                    create_source_hover(symbol, &rope)
+                }
                 SymbolRole::Declaration | SymbolRole::Equation => {
                     let variable = VarName::new(&symbol.name);
                     return create_variable_hover(&analysis, &variable, symbol.span, &rope);
@@ -311,7 +313,10 @@ impl Backend {
 
         let (name, role) = analysis.reference_at_offset(pos_offset)?;
 
-        if role == Some(SymbolRole::TypeAlias) || role == Some(SymbolRole::Function) {
+        if role == Some(SymbolRole::TypeAlias)
+            || role == Some(SymbolRole::Function)
+            || role == Some(SymbolRole::Constant)
+        {
             return None;
         }
 
@@ -1975,5 +1980,20 @@ mod test {
                 .await
                 .is_none()
         );
+    }
+
+    #[apply(async_test)]
+    async fn hover_on_a_const_shows_its_value_and_description() {
+        let hover = hover_text_at(fixtures::input_documented_const(), "limit:")
+            .await
+            .expect("hover on the const");
+
+        assert!(hover.contains("const limit: Int = 3"), "{hover}");
+        assert!(
+            hover.contains("The most retries before giving up."),
+            "{hover}"
+        );
+
+        assert!(!hover.contains("stream"), "{hover}");
     }
 }

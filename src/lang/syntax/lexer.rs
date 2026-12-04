@@ -50,6 +50,8 @@ pub enum Token {
     Type,
     #[token("def")]
     Def,
+    #[token("const")]
+    Const,
     #[token("Tuple")]
     Tuple,
     #[token("Struct")]
@@ -263,7 +265,13 @@ pub fn filter_suggestions(cursor_offset: usize, tokens: &[TokenData]) -> Vec<&'s
         }
     };
     match last_token.token {
-        Token::In | Token::Out | Token::Aux | Token::Var | Token::Type | Token::Def => {
+        Token::In
+        | Token::Out
+        | Token::Aux
+        | Token::Var
+        | Token::Type
+        | Token::Def
+        | Token::Const => {
             vec!["_"]
         }
 
@@ -600,6 +608,16 @@ mod test {
 
         assert!(matches!(tokens[0].token, Token::Defer));
         assert!(matches!(tokens[1].token, Token::Default));
+        assert!(matches!(tokens[2].token, Token::Identifier));
+    }
+
+    #[test]
+    fn words_starting_with_const_are_not_the_const_keyword() {
+        // `constants` is in every header that enables the feature.
+        let tokens = fixtures::tokenize_input("const constant constants");
+
+        assert!(matches!(tokens[0].token, Token::Const));
+        assert!(matches!(tokens[1].token, Token::Identifier));
         assert!(matches!(tokens[2].token, Token::Identifier));
     }
 }
