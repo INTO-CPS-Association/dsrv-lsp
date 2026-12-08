@@ -493,7 +493,7 @@ dependencies = [
 [[package]]
 name = "contiguous-tree"
 version = "0.1.0"
-source = "git+https://github.com/INTO-CPS-Association/robosapiens-trustworthiness-checker?rev=5c063eb#5c063ebbb47a0d26528b969fb339b44264c29f95"
+source = "git+https://github.com/INTO-CPS-Association/robosapiens-trustworthiness-checker?rev=0ab76b7#0ab76b7f68dc0968ad067b3ace6d683e1206a812"
 dependencies = [
  "contiguous-tree-macros",
  "serde",
@@ -502,7 +502,7 @@ dependencies = [
 [[package]]
 name = "contiguous-tree-macros"
 version = "0.1.0"
-source = "git+https://github.com/INTO-CPS-Association/robosapiens-trustworthiness-checker?rev=5c063eb#5c063ebbb47a0d26528b969fb339b44264c29f95"
+source = "git+https://github.com/INTO-CPS-Association/robosapiens-trustworthiness-checker?rev=0ab76b7#0ab76b7f68dc0968ad067b3ace6d683e1206a812"
 dependencies = [
  "proc-macro-crate",
  "proc-macro2",
@@ -2479,7 +2479,7 @@ dependencies = [
 [[package]]
 name = "trustworthiness_checker"
 version = "0.1.0"
-source = "git+https://github.com/INTO-CPS-Association/robosapiens-trustworthiness-checker?rev=5c063eb#5c063ebbb47a0d26528b969fb339b44264c29f95"
+source = "git+https://github.com/INTO-CPS-Association/robosapiens-trustworthiness-checker?rev=0ab76b7#0ab76b7f68dc0968ad067b3ace6d683e1206a812"
 dependencies = [
  "anyhow",
  "approx",

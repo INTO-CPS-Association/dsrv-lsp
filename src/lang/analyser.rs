@@ -22,13 +22,9 @@ use regex::Regex;
 use ropey::Rope;
 use tower_lsp_server::ls_types::*;
 use trustworthiness_checker::lang::dsrv::{
-    DsrvParseError,
-    ast::{
+    DsrvParseError, LanguageError, ast::{
         CheckedDsrvSpecification, Declaration, DsrvAstError, DsrvSpecification, ExprRef, ExprView,
-    },
-    diagnostics::{SemanticError, SemanticWarning},
-    parser::parse_str,
-    span::Span,
+    }, diagnostics::{SemanticError, SemanticWarning}, modules::{ImportError, ModuleCollectError}, parser::parse_str, span::Span,
 };
 
 /// A source symbol whose span is not exposed by the checker AST.
@@ -407,17 +403,26 @@ impl Analysis {
                     "Syntax error: Unrecognized token",
                     Position::new(position.line, position.character.saturating_add(1)),
                 )
-            } else if let DsrvParseError::Ast(ast_error) = &error {
-                let range = Self::ast_error_span(ast_error)
+            } else {
+                let (mut message, span) = match &error {
+                    DsrvParseError::Ast(e) => (format!("Syntax error: {e}"), Self::ast_error_span(e)),
+                    DsrvParseError::Language(e) => (format!("Language error: {e}"), Self::language_error_span(e)),
+                    DsrvParseError::Import(e) => (format!("Module error: {e}"), Self::import_error_span(e)),
+                    DsrvParseError::Collect(e) => (format!("Module error: {e}"), Self::collect_error_span(e)),
+                    DsrvParseError::Modules(s) => (format!("Module error: {s}"), None),
+                    DsrvParseError::Resolve(e) => (format!("Name error: {e}"), None),
+                    DsrvParseError::Transcode(e) => (format!("Internal error: {e}"), None),
+                    DsrvParseError::Provenance(e) => (format!("Internal error: {e}"), None),
+                    DsrvParseError::Syntax(_) => ("Syntax error: Invalid DSRV syntax".to_owned(), None),
+                };
+                let range = span
                     .map(|span| Self::span_range(text, span))
                     .unwrap_or_else(|| Range::new(position, position));
-                return Self::create_diag(
-                    &format!("Syntax error: {ast_error}"),
-                    range,
-                    DiagnosticSeverity::ERROR,
-                );
-            } else {
-                ("Syntax error: Invalid DSRV syntax", position)
+
+                if let Some(span) = span {
+                    message = message.replace(&format!(" at {span:?}"), "");
+                }
+                return Self::create_diag(&message, range, DiagnosticSeverity::ERROR);
             };
 
         Self::create_diag(
@@ -459,6 +464,40 @@ impl Analysis {
             DsrvAstError::DuplicateExpressionField { .. }
             | DsrvAstError::InvalidExpressionForest(_)
             | DsrvAstError::InvalidExpressionMap(_) => None,
+        }
+    }
+
+    fn language_error_span(error: &LanguageError) -> Option<Span> {
+        match error {
+            LanguageError::UnknownDialect { span, .. }
+            | LanguageError::UnknownFeature { span, .. }
+            | LanguageError::DuplicateHeader { span, .. }
+            | LanguageError::HeaderAfterDeclaration { span, .. }
+            | LanguageError::ExperimentsInCore { span }
+            | LanguageError::NotCore { span, .. }
+            | LanguageError::NeedsDistributed { span, .. }
+            | LanguageError::CapitalisedName { span, .. }
+            | LanguageError::NeedsExperiment { span, .. } => Some(*span),
+            LanguageError::RequestConflict { .. } => None,
+        }
+    }
+
+    fn import_error_span(error: &ImportError) -> Option<Span> {
+        match error {
+            ImportError::NoModule { span, .. }            
+            | ImportError::TooDeep { span, .. }            
+            | ImportError::MisplacedSelf { span } => Some(*span),            
+        }
+    }
+
+    fn collect_error_span(error: &ModuleCollectError) -> Option<Span> {
+        match error {
+            ModuleCollectError::ReservedModule { span, .. }
+            | ModuleCollectError::UnknownEmbeddedModule { span, .. }
+            | ModuleCollectError::EmbeddedImportOutsideCatalogue { span, .. }
+            | ModuleCollectError::EmbeddedModuleDeclaration { span, .. } => Some(*span),
+            ModuleCollectError::DuplicateModule { .. } | ModuleCollectError::MissingModule { .. } => None,
+            ModuleCollectError::Syntax { .. } => None,
         }
     }
 
