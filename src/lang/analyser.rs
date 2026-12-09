@@ -22,9 +22,14 @@ use regex::Regex;
 use ropey::Rope;
 use tower_lsp_server::ls_types::*;
 use trustworthiness_checker::lang::dsrv::{
-    DsrvParseError, LanguageError, ast::{
+    DsrvParseError, LanguageError,
+    ast::{
         CheckedDsrvSpecification, Declaration, DsrvAstError, DsrvSpecification, ExprRef, ExprView,
-    }, diagnostics::{SemanticError, SemanticWarning}, modules::{ImportError, ModuleCollectError}, parser::parse_str, span::Span,
+    },
+    diagnostics::{SemanticError, SemanticWarning},
+    modules::{ImportError, ModuleCollectError},
+    parser::parse_str,
+    span::Span,
 };
 
 /// A source symbol whose span is not exposed by the checker AST.
@@ -376,54 +381,61 @@ impl Analysis {
     fn parse_diag(text: &str, error: DsrvParseError) -> Diagnostic {
         let details = format!("{error:?}\n{error}");
         let position = Self::parse_error_position(&details);
-        let (message, end) =
-            if details.contains("UnrecognizedEof") || details.contains("Unrecognized EOF") {
-                ("Syntax error: Unexpected EOF", position)
-            } else if details.contains("InvalidToken") {
+        let (message, end) = if details.contains("UnrecognizedEof")
+            || details.contains("Unrecognized EOF")
+        {
+            ("Syntax error: Unexpected EOF", position)
+        } else if details.contains("InvalidToken") {
+            ("Syntax error: Invalid Token", position)
+        } else if details.contains("Unrecognized token") {
+            // The current LALR parser reports invalid characters as an
+            // unrecognized token. Preserve the old, more useful diagnostic
+            // for characters that cannot be part of DSRV syntax.
+            if Self::source_char_at(text, position) == Some('\\') {
                 ("Syntax error: Invalid Token", position)
-            } else if details.contains("Unrecognized token") {
-                // The current LALR parser reports invalid characters as an
-                // unrecognized token. Preserve the old, more useful diagnostic
-                // for characters that cannot be part of DSRV syntax.
-                if Self::source_char_at(text, position) == Some('\\') {
-                    ("Syntax error: Invalid Token", position)
-                } else {
-                    (
-                        "Syntax error: Unrecognized token",
-                        Position::new(position.line, position.character.saturating_add(1)),
-                    )
-                }
-            } else if details.contains("ExtraToken") {
-                (
-                    "Syntax error: Extra token:",
-                    Position::new(position.line, position.character.saturating_add(1)),
-                )
-            } else if details.contains("UnrecognizedToken") {
+            } else {
                 (
                     "Syntax error: Unrecognized token",
                     Position::new(position.line, position.character.saturating_add(1)),
                 )
-            } else {
-                let (mut message, span) = match &error {
-                    DsrvParseError::Ast(e) => (format!("Syntax error: {e}"), Self::ast_error_span(e)),
-                    DsrvParseError::Language(e) => (format!("Language error: {e}"), Self::language_error_span(e)),
-                    DsrvParseError::Import(e) => (format!("Module error: {e}"), Self::import_error_span(e)),
-                    DsrvParseError::Collect(e) => (format!("Module error: {e}"), Self::collect_error_span(e)),
-                    DsrvParseError::Modules(s) => (format!("Module error: {s}"), None),
-                    DsrvParseError::Resolve(e) => (format!("Name error: {e}"), None),
-                    DsrvParseError::Transcode(e) => (format!("Internal error: {e}"), None),
-                    DsrvParseError::Provenance(e) => (format!("Internal error: {e}"), None),
-                    DsrvParseError::Syntax(_) => ("Syntax error: Invalid DSRV syntax".to_owned(), None),
-                };
-                let range = span
-                    .map(|span| Self::span_range(text, span))
-                    .unwrap_or_else(|| Range::new(position, position));
-
-                if let Some(span) = span {
-                    message = message.replace(&format!(" at {span:?}"), "");
+            }
+        } else if details.contains("ExtraToken") {
+            (
+                "Syntax error: Extra token:",
+                Position::new(position.line, position.character.saturating_add(1)),
+            )
+        } else if details.contains("UnrecognizedToken") {
+            (
+                "Syntax error: Unrecognized token",
+                Position::new(position.line, position.character.saturating_add(1)),
+            )
+        } else {
+            let (mut message, span) = match &error {
+                DsrvParseError::Ast(e) => (format!("Syntax error: {e}"), Self::ast_error_span(e)),
+                DsrvParseError::Language(e) => {
+                    (format!("Language error: {e}"), Self::language_error_span(e))
                 }
-                return Self::create_diag(&message, range, DiagnosticSeverity::ERROR);
+                DsrvParseError::Import(e) => {
+                    (format!("Module error: {e}"), Self::import_error_span(e))
+                }
+                DsrvParseError::Collect(e) => {
+                    (format!("Module error: {e}"), Self::collect_error_span(e))
+                }
+                DsrvParseError::Modules(s) => (format!("Module error: {s}"), None),
+                DsrvParseError::Resolve(e) => (format!("Name error: {e}"), None),
+                DsrvParseError::Transcode(e) => (format!("Internal error: {e}"), None),
+                DsrvParseError::Provenance(e) => (format!("Internal error: {e}"), None),
+                DsrvParseError::Syntax(_) => ("Syntax error: Invalid DSRV syntax".to_owned(), None),
             };
+            let range = span
+                .map(|span| Self::span_range(text, span))
+                .unwrap_or_else(|| Range::new(position, position));
+
+            if let Some(span) = span {
+                message = message.replace(&format!(" at {span:?}"), "");
+            }
+            return Self::create_diag(&message, range, DiagnosticSeverity::ERROR);
+        };
 
         Self::create_diag(
             message,
@@ -484,9 +496,9 @@ impl Analysis {
 
     fn import_error_span(error: &ImportError) -> Option<Span> {
         match error {
-            ImportError::NoModule { span, .. }            
-            | ImportError::TooDeep { span, .. }            
-            | ImportError::MisplacedSelf { span } => Some(*span),            
+            ImportError::NoModule { span, .. }
+            | ImportError::TooDeep { span, .. }
+            | ImportError::MisplacedSelf { span } => Some(*span),
         }
     }
 
@@ -496,7 +508,8 @@ impl Analysis {
             | ModuleCollectError::UnknownEmbeddedModule { span, .. }
             | ModuleCollectError::EmbeddedImportOutsideCatalogue { span, .. }
             | ModuleCollectError::EmbeddedModuleDeclaration { span, .. } => Some(*span),
-            ModuleCollectError::DuplicateModule { .. } | ModuleCollectError::MissingModule { .. } => None,
+            ModuleCollectError::DuplicateModule { .. }
+            | ModuleCollectError::MissingModule { .. } => None,
             ModuleCollectError::Syntax { .. } => None,
         }
     }
@@ -685,6 +698,21 @@ mod test {
         assert_eq!(
             analysis.diags[0].message,
             "Syntax error: Unrecognized token"
+        );
+    }
+
+    #[test]
+    fn a_language_error_names_the_missing_header_and_underlines_its_construct() {
+        let analysis = Analysis::analyze_sync(fixtures::input_def_without_header());
+
+        assert_eq!(analysis.diags.len(), 1, "{:?}", analysis.diags);
+        assert_eq!(
+            analysis.diags[0].message,
+            "Language error: a function needs `use experimental::functions`"
+        );
+        assert_eq!(
+            analysis.diags[0].range,
+            Range::new(Position::new(0, 0), Position::new(0, 33))
         );
     }
 

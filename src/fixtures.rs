@@ -233,3 +233,12 @@ out exhausted: Bool
 exhausted = tries > limit
 "#
 }
+
+#[allow(dead_code)]
+pub fn input_def_without_header() -> &'static str {
+    r#"def double(x: Int) -> Int = x * 2
+in a: Int
+out b: Int
+b = double(a)
+"#
+}
