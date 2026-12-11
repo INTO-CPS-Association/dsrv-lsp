@@ -9,7 +9,7 @@
  * property of the INTO-CPS Association and used under the ICAPL (GPL Mode).
  */
 
-use std::{cmp::Reverse, str::FromStr};
+use std::{cmp::Reverse, path::Path, str::FromStr};
 
 use crate::{
     lang::{
@@ -22,13 +22,16 @@ use regex::Regex;
 use ropey::Rope;
 use tower_lsp_server::ls_types::*;
 use trustworthiness_checker::lang::dsrv::{
-    DsrvParseError, LanguageError,
+    DsrvSourceError, DsrvSourceErrorKind,
     ast::{
-        CheckedDsrvSpecification, Declaration, DsrvAstError, DsrvSpecification, ExprRef, ExprView,
+        CheckedDsrvSpecification, Declaration, DsrvSpecification, ExprRef, ExprView,
+        imports::ModuleName,
     },
     diagnostics::{SemanticError, SemanticWarning},
-    modules::{ImportError, ModuleCollectError},
+    errors::SourceReadError,
+    modules::{ModuleCollector, module_file},
     parser::parse_str,
+    source_map::SourceLabel,
     span::Span,
 };
 
@@ -69,23 +72,29 @@ pub struct Analysis {
 impl Analysis {
     /// Synchronous core of the analysis pipeline.
     pub fn analyze_sync(text: &str) -> Analysis {
-        Self::analyse_specification_inner(text)
+        Self::analyze_in(text, None)
+    }
+
+    /// Analyse a document whose file lives in `dir`, so that the modules it
+    /// declares can be read from next to it. `None` analyses it on its own.
+    pub fn analyze_in(text: &str, dir: Option<&Path>) -> Analysis {
+        Self::analyse_specification_inner(text, dir)
     }
 
     pub async fn analyse_specification(text: &str) -> Analysis {
-        Self::analyse_specification_inner(text)
+        Self::analyse_specification_inner(text, None)
     }
 
     pub async fn analyze_specification(text: &str) -> Analysis {
-        Self::analyse_specification_inner(text)
+        Self::analyse_specification_inner(text, None)
     }
 
-    fn analyse_specification_inner(text: &str) -> Analysis {
+    fn analyse_specification_inner(text: &str, dir: Option<&Path>) -> Analysis {
         let lexer_symbol_spans = Self::symbol_spans(text);
 
         let doc_diags = Self::doc_diags(text);
 
-        let spec = match parse_str(text) {
+        let spec = match Self::parse_with_modules(text, dir) {
             Ok(spec) => spec,
             Err(error) => {
                 log::error!("Parsing error: {error:?}");
@@ -148,6 +157,36 @@ impl Analysis {
                 }
             }
         }
+    }
+
+    /// Parse `text`, reading the modules it declares from `dir`
+    fn parse_with_modules(
+        text: &str,
+        dir: Option<&Path>,
+    ) -> Result<DsrvSpecification, DsrvSourceError> {
+        let Some(dir) = dir else {
+            return parse_str(text);
+        };
+        let Ok(mut collector) = ModuleCollector::new(text) else {
+            return parse_str(text);
+        };
+        if collector.next_request().is_none() {
+            return parse_str(text);
+        }
+        while let Some(path) = collector.next_request().map(<[ModuleName]>::to_vec) {
+            let location = dir.join(module_file(&path));
+            let source = std::fs::read_to_string(&location).map_err(|error| {
+                DsrvSourceError::from(DsrvSourceErrorKind::Read(SourceReadError {
+                    path: location.clone(),
+                    source: error,
+                }))
+            })?;
+            collector.supply_labelled(
+                &source,
+                SourceLabel::Path(location.display().to_string().into()),
+            )?;
+        }
+        collector.finish()?.expand(None)
     }
 
     fn ast_symbol_spans(
@@ -378,64 +417,60 @@ impl Analysis {
         }
     }
 
-    fn parse_diag(text: &str, error: DsrvParseError) -> Diagnostic {
+    fn parse_diag(text: &str, error: DsrvSourceError) -> Diagnostic {
         let details = format!("{error:?}\n{error}");
         let position = Self::parse_error_position(&details);
-        let (message, end) = if details.contains("UnrecognizedEof")
-            || details.contains("Unrecognized EOF")
-        {
-            ("Syntax error: Unexpected EOF", position)
-        } else if details.contains("InvalidToken") {
-            ("Syntax error: Invalid Token", position)
-        } else if details.contains("Unrecognized token") {
-            // The current LALR parser reports invalid characters as an
-            // unrecognized token. Preserve the old, more useful diagnostic
-            // for characters that cannot be part of DSRV syntax.
-            if Self::source_char_at(text, position) == Some('\\') {
+        let (message, end) =
+            if details.contains("UnrecognizedEof") || details.contains("Unrecognized EOF") {
+                ("Syntax error: Unexpected EOF", position)
+            } else if details.contains("InvalidToken") {
                 ("Syntax error: Invalid Token", position)
-            } else {
+            } else if details.contains("Unrecognized token") {
+                // The current LALR parser reports invalid characters as an
+                // unrecognized token. Preserve the old, more useful diagnostic
+                // for characters that cannot be part of DSRV syntax.
+                if Self::source_char_at(text, position) == Some('\\') {
+                    ("Syntax error: Invalid Token", position)
+                } else {
+                    (
+                        "Syntax error: Unrecognized token",
+                        Position::new(position.line, position.character.saturating_add(1)),
+                    )
+                }
+            } else if details.contains("ExtraToken") {
+                (
+                    "Syntax error: Extra token:",
+                    Position::new(position.line, position.character.saturating_add(1)),
+                )
+            } else if details.contains("UnrecognizedToken") {
                 (
                     "Syntax error: Unrecognized token",
                     Position::new(position.line, position.character.saturating_add(1)),
                 )
-            }
-        } else if details.contains("ExtraToken") {
-            (
-                "Syntax error: Extra token:",
-                Position::new(position.line, position.character.saturating_add(1)),
-            )
-        } else if details.contains("UnrecognizedToken") {
-            (
-                "Syntax error: Unrecognized token",
-                Position::new(position.line, position.character.saturating_add(1)),
-            )
-        } else {
-            let (mut message, span) = match &error {
-                DsrvParseError::Ast(e) => (format!("Syntax error: {e}"), Self::ast_error_span(e)),
-                DsrvParseError::Language(e) => {
-                    (format!("Language error: {e}"), Self::language_error_span(e))
-                }
-                DsrvParseError::Import(e) => {
-                    (format!("Module error: {e}"), Self::import_error_span(e))
-                }
-                DsrvParseError::Collect(e) => {
-                    (format!("Module error: {e}"), Self::collect_error_span(e))
-                }
-                DsrvParseError::Modules(s) => (format!("Module error: {s}"), None),
-                DsrvParseError::Resolve(e) => (format!("Name error: {e}"), None),
-                DsrvParseError::Transcode(e) => (format!("Internal error: {e}"), None),
-                DsrvParseError::Provenance(e) => (format!("Internal error: {e}"), None),
-                DsrvParseError::Syntax(_) => ("Syntax error: Invalid DSRV syntax".to_owned(), None),
-            };
-            let range = span
-                .map(|span| Self::span_range(text, span))
-                .unwrap_or_else(|| Range::new(position, position));
+            } else {
+                let mut message = match &error.kind {
+                    DsrvSourceErrorKind::Syntax(e) => format!("Syntax error: {e}"),
+                    DsrvSourceErrorKind::Declaration(e) => format!("Declaration error: {e}"),
+                    DsrvSourceErrorKind::Language(e) => format!("Language error: {e}"),
+                    DsrvSourceErrorKind::Module(e) => format!("Module error: {e}"),
+                    DsrvSourceErrorKind::Read(e) => format!("Module error: {e}"),
+                    kind @ DsrvSourceErrorKind::Manifest { .. } => format!("Module error: {kind}"),
+                    DsrvSourceErrorKind::Resolution(e) => format!("Name error: {e}"),
+                    DsrvSourceErrorKind::Function(e) => format!("Function error: {e}"),
+                    DsrvSourceErrorKind::Constant(e) => format!("Constant error: {e}"),
+                    DsrvSourceErrorKind::Provenance(e) => format!("Internal error: {e}"),
+                    DsrvSourceErrorKind::Internal(e) => format!("Internal error: {e}"),
+                };
+                let span = error.span();
+                let range = span
+                    .map(|span| Self::span_range(text, span))
+                    .unwrap_or_else(|| Range::new(position, position));
 
-            if let Some(span) = span {
-                message = message.replace(&format!(" at {span:?}"), "");
-            }
-            return Self::create_diag(&message, range, DiagnosticSeverity::ERROR);
-        };
+                if let Some(span) = span {
+                    message = message.replace(&format!(" at {span:?}"), "");
+                }
+                return Self::create_diag(&message, range, DiagnosticSeverity::ERROR);
+            };
 
         Self::create_diag(
             message,
@@ -468,50 +503,6 @@ impl Analysis {
             .unwrap_or(1)
             .saturating_sub(1);
         Position::new(line, character)
-    }
-
-    fn ast_error_span(error: &DsrvAstError) -> Option<Span> {
-        match error {
-            DsrvAstError::DuplicateEquation { duplicate, .. } => Some(*duplicate),
-            DsrvAstError::DuplicateExpressionField { .. }
-            | DsrvAstError::InvalidExpressionForest(_)
-            | DsrvAstError::InvalidExpressionMap(_) => None,
-        }
-    }
-
-    fn language_error_span(error: &LanguageError) -> Option<Span> {
-        match error {
-            LanguageError::UnknownDialect { span, .. }
-            | LanguageError::UnknownFeature { span, .. }
-            | LanguageError::DuplicateHeader { span, .. }
-            | LanguageError::HeaderAfterDeclaration { span, .. }
-            | LanguageError::ExperimentsInCore { span }
-            | LanguageError::NotCore { span, .. }
-            | LanguageError::NeedsDistributed { span, .. }
-            | LanguageError::CapitalisedName { span, .. }
-            | LanguageError::NeedsExperiment { span, .. } => Some(*span),
-            LanguageError::RequestConflict { .. } => None,
-        }
-    }
-
-    fn import_error_span(error: &ImportError) -> Option<Span> {
-        match error {
-            ImportError::NoModule { span, .. }
-            | ImportError::TooDeep { span, .. }
-            | ImportError::MisplacedSelf { span } => Some(*span),
-        }
-    }
-
-    fn collect_error_span(error: &ModuleCollectError) -> Option<Span> {
-        match error {
-            ModuleCollectError::ReservedModule { span, .. }
-            | ModuleCollectError::UnknownEmbeddedModule { span, .. }
-            | ModuleCollectError::EmbeddedImportOutsideCatalogue { span, .. }
-            | ModuleCollectError::EmbeddedModuleDeclaration { span, .. } => Some(*span),
-            ModuleCollectError::DuplicateModule { .. }
-            | ModuleCollectError::MissingModule { .. } => None,
-            ModuleCollectError::Syntax { .. } => None,
-        }
     }
 
     fn span_range(text: &str, span: Span) -> Range {

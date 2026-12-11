@@ -493,7 +493,7 @@ dependencies = [
 [[package]]
 name = "contiguous-tree"
 version = "0.1.0"
-source = "git+https://github.com/INTO-CPS-Association/robosapiens-trustworthiness-checker?rev=0ab76b7#0ab76b7f68dc0968ad067b3ace6d683e1206a812"
+source = "git+https://github.com/INTO-CPS-Association/robosapiens-trustworthiness-checker?rev=324ec8f#324ec8fad8a2ae6926283ec09cd8610e404edbac"
 dependencies = [
  "contiguous-tree-macros",
  "serde",
@@ -502,7 +502,7 @@ dependencies = [
 [[package]]
 name = "contiguous-tree-macros"
 version = "0.1.0"
-source = "git+https://github.com/INTO-CPS-Association/robosapiens-trustworthiness-checker?rev=0ab76b7#0ab76b7f68dc0968ad067b3ace6d683e1206a812"
+source = "git+https://github.com/INTO-CPS-Association/robosapiens-trustworthiness-checker?rev=324ec8f#324ec8fad8a2ae6926283ec09cd8610e404edbac"
 dependencies = [
  "proc-macro-crate",
  "proc-macro2",
@@ -1922,6 +1922,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "sha2"
+version = "0.10.9"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "a7507d819769d01a365ab707794a4084392c824f54a7a6a7862f8c3d0892b283"
+dependencies = [
+ "cfg-if",
+ "cpufeatures 0.2.17",
+ "digest",
+]
+
+[[package]]
 name = "sha3"
 version = "0.10.8"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2479,7 +2490,7 @@ dependencies = [
 [[package]]
 name = "trustworthiness_checker"
 version = "0.1.0"
-source = "git+https://github.com/INTO-CPS-Association/robosapiens-trustworthiness-checker?rev=0ab76b7#0ab76b7f68dc0968ad067b3ace6d683e1206a812"
+source = "git+https://github.com/INTO-CPS-Association/robosapiens-trustworthiness-checker?rev=324ec8f#324ec8fad8a2ae6926283ec09cd8610e404edbac"
 dependencies = [
  "anyhow",
  "approx",
@@ -2511,6 +2522,7 @@ dependencies = [
  "rumqttc",
  "serde",
  "serde_json",
+ "sha2",
  "smol",
  "smol-macros",
  "static_assertions",
