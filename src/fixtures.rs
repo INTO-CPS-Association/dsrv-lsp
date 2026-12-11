@@ -235,6 +235,18 @@ exhausted = tries > limit
 }
 
 #[allow(dead_code)]
+pub fn input_parameter_shadowing_const() -> &'static str {
+    r#"use experimental::{constants, functions}
+/// The most retries before giving up.
+const limit: Int = 3
+def bump(limit: Int) -> Int = limit + 1
+in tries: Int
+out next: Int
+next = bump(tries)
+"#
+}
+
+#[allow(dead_code)]
 pub fn input_def_without_header() -> &'static str {
     r#"def double(x: Int) -> Int = x * 2
 in a: Int

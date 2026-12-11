@@ -95,8 +95,13 @@ impl Backend {
         // blocking thread pool without needing `block_on`.
         #[cfg(not(test))]
         let analysis = {
+            use std::path::Path;
+
             let text_owned = text.to_string();
-            tokio::task::spawn_blocking(move || Analysis::analyze_sync(&text_owned))
+            let dir = uri
+                .to_file_path()
+                .and_then(|path| path.parent().map(Path::to_path_buf));
+            tokio::task::spawn_blocking(move || Analysis::analyze_in(&text_owned, dir.as_deref()))
                 .await
                 .unwrap_or_else(|join_err| {
                     eprintln!("[dsrv-lsp] analysis task panicked: {:?}", join_err);
@@ -191,13 +196,19 @@ impl Backend {
         if let Some(symbol) = analysis.symbol_at_offset(pos_offset) {
             return match symbol.role {
                 SymbolRole::TypeAlias | SymbolRole::Function | SymbolRole::Constant => {
-                    create_source_hover(symbol, &rope)
+                    create_source_hover(symbol, symbol.span, &rope)
                 }
                 SymbolRole::Declaration | SymbolRole::Equation => {
                     let variable = VarName::new(&symbol.name);
                     return create_variable_hover(&analysis, &variable, symbol.span, &rope);
                 }
             };
+        }
+
+        if let Some(tokens) = self.token_map.get(&uri_key)
+            && let Some((symbol, span)) = use_site_symbol(&analysis, &tokens, pos_offset)
+        {
+            return create_source_hover(symbol, span, &rope);
         }
 
         let node = analysis.node_at_offset(pos_offset)?;
@@ -602,14 +613,14 @@ fn create_hover_variable(s: &str, span: &Span, rope: &Rope) -> Hover {
     }
 }
 
-fn create_source_hover(symbol: &SymbolSpan, rope: &Rope) -> Option<Hover> {
+fn create_source_hover(symbol: &SymbolSpan, range: Span, rope: &Rope) -> Option<Hover> {
     let signature = rope
         .get_byte_slice(symbol.span.start as usize..symbol.span.end as usize)?
         .to_string();
 
     let info = wrap_hover(&signature, symbol.doc.as_deref(), Vec::new());
 
-    Some(create_hover_variable(&info, &symbol.span, rope))
+    Some(create_hover_variable(&info, &range, rope))
 }
 
 fn create_degraded_variable_hover(
@@ -709,6 +720,66 @@ fn stream_documentation(analysis: &Analysis, variable: &VarName) -> Option<Strin
     Some(parts.join("\n\n"))
 }
 
+fn use_site_symbol<'a>(
+    analysis: &'a Analysis,
+    tokens: &[TokenData],
+    offset: u32,
+) -> Option<(&'a SymbolSpan, Span)> {
+    let index = tokens
+        .iter()
+        .position(|token| token.span.contains(&(offset as usize)))?;
+    let token = &tokens[index];
+    if token.token != Token::Identifier {
+        return None;
+    }
+    let name = token.content.as_str();
+    let is_call = tokens
+        .get(index + 1)
+        .is_some_and(|next| next.token == Token::LParen);
+
+    let symbol = if is_call {
+        analysis.symbol_named(name, Some(SymbolRole::Function))?
+    } else if analysis.is_lambda_bound(name, offset)
+        || is_def_parameter(analysis, tokens, name, offset)
+    {
+        return None;
+    } else {
+        analysis.symbol_named(name, Some(SymbolRole::Constant))?
+    };
+    let span = Span::new(token.span.start as u32, token.span.end as u32);
+    Some((symbol, span))
+}
+
+fn is_def_parameter(analysis: &Analysis, tokens: &[TokenData], name: &str, offset: u32) -> bool {
+    let Some(def) = analysis
+        .symbol_spans
+        .iter()
+        .filter(|symbol| symbol.role == SymbolRole::Function && symbol.span.end <= offset)
+        .max_by_key(|symbol| symbol.span.start)
+    else {
+        return false;
+    };
+
+    let body_end = analysis
+        .symbol_spans
+        .iter()
+        .map(|symbol| symbol.span.start)
+        .filter(|&start| start >= def.span.end)
+        .min()
+        .unwrap_or(u32::MAX);
+    if offset >= body_end {
+        return false;
+    }
+
+    let signature = def.span.start as usize..def.span.end as usize;
+    tokens.windows(2).any(|pair| {
+        signature.contains(&pair[0].span.start)
+            && pair[0].token == Token::Identifier
+            && pair[1].token == Token::Colon
+            && pair[0].content == name
+    })
+}
+
 #[cfg(test)]
 mod test {
     use macro_rules_attribute::apply;
@@ -741,21 +812,23 @@ mod test {
         )
     }
 
-    async fn hover_text_at(text: &str, needle: &str) -> Option<String> {
+    async fn hover_at(text: &str, needle: &str) -> Option<Hover> {
         let service = fixtures::create_LSP_service();
         let backend = service.inner();
         let uri = fixtures::create_URI_path();
         backend.change(uri.clone(), text).await;
 
-        let hover = backend.provide_hover(HoverParams {
+        backend.provide_hover(HoverParams {
             text_document_position_params: TextDocumentPositionParams {
                 text_document: TextDocumentIdentifier { uri },
                 position: position_of(text, needle),
             },
             work_done_progress_params: Default::default(),
-        })?;
+        })
+    }
 
-        match hover.contents {
+    async fn hover_text_at(text: &str, needle: &str) -> Option<String> {
+        match hover_at(text, needle).await?.contents {
             HoverContents::Markup(markup) => Some(markup.value),
             _ => None,
         }
@@ -1995,5 +2068,62 @@ mod test {
         );
 
         assert!(!hover.contains("stream"), "{hover}");
+    }
+
+    #[apply(async_test)]
+    async fn hover_on_a_def_call_shows_the_def_and_highlights_the_call() {
+        let text = fixtures::input_documented_def();
+        let hover = hover_at(text, "double(a)")
+            .await
+            .expect("hover on the call");
+
+        let HoverContents::Markup(markup) = &hover.contents else {
+            panic!("expected markup, got {hover:?}");
+        };
+        assert!(
+            markup.value.contains("def double(x: Int) -> Int"),
+            "{markup:?}"
+        );
+        assert!(markup.value.contains("Doubles its input."), "{markup:?}");
+
+        // The call is highlighted, not the declaration two lines up.
+        let start = position_of(text, "double(a)");
+        let end = Position::new(start.line, start.character + "double".len() as u32);
+        assert_eq!(hover.range, Some(Range::new(start, end)));
+    }
+
+    #[apply(async_test)]
+    async fn hover_on_a_const_use_shows_the_const() {
+        let hover = hover_text_at(fixtures::input_documented_const(), "limit\n")
+            .await
+            .expect("hover on the use");
+
+        assert!(hover.contains("const limit: Int = 3"), "{hover}");
+        assert!(
+            hover.contains("The most retries before giving up."),
+            "{hover}"
+        );
+    }
+
+    #[apply(async_test)]
+    async fn hover_on_an_argument_of_a_call_is_still_a_stream_hover() {
+        let hover = hover_text_at(fixtures::input_documented_def(), "a)")
+            .await
+            .expect("hover on the argument");
+
+        assert!(hover.contains("stream"), "{hover}");
+        assert!(!hover.contains("Doubles its input."), "{hover}");
+    }
+
+    #[apply(async_test)]
+    async fn a_parameter_named_like_a_const_does_not_show_the_const() {
+        let hover = hover_text_at(fixtures::input_parameter_shadowing_const(), "limit + 1")
+            .await
+            .unwrap_or_default();
+
+        assert!(
+            !hover.contains("The most retries before giving up."),
+            "{hover}"
+        );
     }
 }
